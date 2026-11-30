@@ -496,20 +496,41 @@ function reorientCube(c, axis) {
 //    (depth-first), then the search keeps improving it until the node
 //    budget is spent.  Deterministic: fixed node budget, no clock/random.
 // ---------------------------------------------------------------------------
-const NODE_BUDGET_PER_CUBE = 10000000;
+const NODE_BUDGET_PER_CUBE = 15000000;
 let nodes = 0;
 let nodes1 = 0, nodes2 = 0, g1states = 0;
 let budgetHit = false;
-let bestPath = null; // array of move indices (phase 1 + phase 2)
-let bestTotal = Infinity;
+let bestPath = null; // best solution found, in the ORIGINAL frame
+let bestTotal = Infinity; // its length; GLOBAL across axes (never reset
+                          // per axis, so later axes only search for
+                          // strictly better solutions and the phase-2 cap
+                          // stays active once any solution exists)
+let curAxis = 0; // axis currently being searched (for mapping moves back)
 let foundP2Len = -1;
+// Per-G1-state phase-2 node cap: proving a phase-2 failure at a large limit
+// costs far more than it is worth (there are many other G1 states to try).
+// A successful phase-2 search is normally far below this cap.
+const P2_NODE_CAP = 20000;
+let p2nodes = 0;
+let p2CapHit = false;
+let p2CapLimit = Infinity; // set per solvePhase2 call: no cap while no best
+                           // exists yet (the first solution must be found),
+// a cap only for improvement searches (where proving a phase-2
+// failure at a large limit would drain the whole budget).
 
 const p1Path = new Array(13);
 const p2Path = new Array(19);
+// Per-depth candidate buffers for move ordering (DFS is single-threaded).
+const CAND_M = Array.from({ length: 13 }, () => new Array(18));
+const CAND_H = Array.from({ length: 13 }, () => new Array(18));
+const CAND_TW = Array.from({ length: 13 }, () => new Array(18));
+const CAND_FL = Array.from({ length: 13 }, () => new Array(18));
+const CAND_SL = Array.from({ length: 13 }, () => new Array(18));
 
 function dfs2rec(cp2, ep2, sp2, depth, maxDepth, prevG) {
-  if (budgetHit) return false;
-  nodes++; nodes2++;
+  if (budgetHit || p2CapHit) return false;
+  nodes++; nodes2++; p2nodes++;
+  if (p2nodes > p2CapLimit) { p2CapHit = true; return false; }
   if (nodes > NODE_BUDGET_PER_CUBE) { budgetHit = true; return false; }
   if (cp2 === 0 && ep2 === 0 && sp2 === 0) { foundP2Len = depth; return true; }
   if (depth === maxDepth) return false;
@@ -536,10 +557,12 @@ function dfs2rec(cp2, ep2, sp2, depth, maxDepth, prevG) {
 // Phase 2: minimal depth (IDA*) up to lim2; returns depth or -1.
 function solvePhase2(cp2, ep2, sp2, lim2) {
   const h = h2(cp2, ep2, sp2);
+  p2nodes = 0; p2CapHit = false;
+  p2CapLimit = bestPath === null ? Infinity : P2_NODE_CAP;
   for (let d = h; d <= lim2; d++) {
     foundP2Len = -1;
     if (dfs2rec(cp2, ep2, sp2, 0, d, -1)) return foundP2Len;
-    if (budgetHit) return -1;
+    if (budgetHit || p2CapHit) return -1;
   }
   return -1;
 }
@@ -569,9 +592,18 @@ function dfs1enum(tw, fl, sl, depth, maxD1, prevM, cube0, sc, scratch) {
         const total = depth + d2;
         if (total < bestTotal) {
           bestTotal = total;
+          // Map the path back to the original frame (same power, face
+          // relabelled through the inverse rotation's face map).
+          const fm = AXIS_FACEMAP_INV[curAxis];
           bestPath = [];
-          for (let i = 0; i < depth; i++) bestPath.push(p1Path[i]);
-          for (let i = 0; i < d2; i++) bestPath.push(G1_MOVES[p2Path[i]]);
+          for (let i = 0; i < depth; i++) {
+            const m = p1Path[i];
+            bestPath.push(fm[MOVE_FACE[m]] * 3 + (MOVE_POWER[m] - 1));
+          }
+          for (let i = 0; i < d2; i++) {
+            const m = G1_MOVES[p2Path[i]];
+            bestPath.push(fm[MOVE_FACE[m]] * 3 + (MOVE_POWER[m] - 1));
+          }
         }
       }
     }
@@ -580,6 +612,13 @@ function dfs1enum(tw, fl, sl, depth, maxD1, prevM, cube0, sc, scratch) {
   if (depth === maxD1) return;
   if (bestPath !== null && depth >= bestTotal) return;
   const rem = maxD1 - depth - 1;
+  // Collect allowed moves, then try them in order of increasing resulting
+  // h1 (closest to G1 first): the DFS reaches G1 states far earlier, so
+  // good solutions arrive sooner and the budget is spent improving them
+  // instead of wandering dead-end branches.
+  const cM = CAND_M[depth], cH = CAND_H[depth];
+  const cTw = CAND_TW[depth], cFl = CAND_FL[depth], cSl = CAND_SL[depth];
+  let ncand = 0;
   for (let m = 0; m < 18; m++) {
     const f = MOVE_FACE[m];
     if (prevM >= 0) {
@@ -590,17 +629,39 @@ function dfs1enum(tw, fl, sl, depth, maxD1, prevM, cube0, sc, scratch) {
     const ntw = twistMove[tw * 18 + m];
     const nfl = flipMove[fl * 18 + m];
     const nsl = sliceMove[sl * 18 + m];
-    if (h1(ntw, nfl, nsl) > rem) continue;
+    const hh = h1(ntw, nfl, nsl);
+    if (hh > rem) continue;
+    cM[ncand] = m; cH[ncand] = hh; cTw[ncand] = ntw; cFl[ncand] = nfl; cSl[ncand] = nsl;
+    ncand++;
+  }
+  // Insertion sort by h (ncand <= 18).
+  for (let i = 1; i < ncand; i++) {
+    const m = cM[i], h = cH[i], tw2 = cTw[i], fl2 = cFl[i], sl2 = cSl[i];
+    let j = i - 1;
+    while (j >= 0 && cH[j] > h) {
+      cM[j + 1] = cM[j]; cH[j + 1] = cH[j];
+      cTw[j + 1] = cTw[j]; cFl[j + 1] = cFl[j]; cSl[j + 1] = cSl[j];
+      j--;
+    }
+    cM[j + 1] = m; cH[j + 1] = h; cTw[j + 1] = tw2; cFl[j + 1] = fl2; cSl[j + 1] = sl2;
+  }
+  for (let i = 0; i < ncand; i++) {
+    const m = cM[i], tw2 = cTw[i], fl2 = cFl[i], sl2 = cSl[i];
     p1Path[depth] = m;
-    dfs1enum(ntw, nfl, nsl, depth + 1, maxD1, m, cube0, sc, scratch);
+    dfs1enum(tw2, fl2, sl2, depth + 1, maxD1, m, cube0, sc, scratch);
     if (budgetHit) return;
   }
 }
 
-function solveAxis(cube, sc, scratch) {
+function solveAxis(cube, sc, scratch, axis) {
+  curAxis = axis;
   const { tw, fl, sl } = cubeCoords(cube);
-  if (tw === 0 && fl === 0 && sl === 0 && isSolved(cube)) return [];
-  bestPath = null; bestTotal = Infinity;
+  if (tw === 0 && fl === 0 && sl === 0 && isSolved(cube)) {
+    if (bestTotal > 0) { bestTotal = 0; bestPath = []; }
+    return bestPath;
+  }
+  // IDA* over the phase-1 depth: the shortest phase-1 paths are enumerated
+  // first, so the G1 states found leave the most room for phase 2.
   const startH = h1(tw, fl, sl);
   for (let d1 = startH; d1 <= 12; d1++) {
     if (bestPath !== null && d1 >= bestTotal) break;
@@ -614,23 +675,16 @@ function solveCube(cube) {
   const sc = { cp: new Uint8Array(8), co: new Uint8Array(8), ep: new Uint8Array(12), eo: new Uint8Array(12) };
   const scratch = { cp: new Uint8Array(8), co: new Uint8Array(8), ep: new Uint8Array(12), eo: new Uint8Array(12) };
   nodes = 0; nodes1 = 0; nodes2 = 0; g1states = 0; budgetHit = false;
-  let best = null, bestLen = Infinity;
+  bestPath = null; bestTotal = Infinity;
   for (let axis = 0; axis < 3; axis++) {
     if (budgetHit) break;
-    if (bestLen <= 17) break; // already near-optimal; save time
+    if (bestTotal <= 17) break; // already near-optimal; save time
     const oriented = reorientCube(cube, axis);
-    const sol = solveAxis(oriented, sc, scratch);
-    if (process.env.SOLVER_DEBUG) console.error(`axis ${axis}: sol=${sol ? sol.length : null} nodes=${nodes} n1=${nodes1} n2=${nodes2} g1=${g1states} budgetHit=${budgetHit}`);
-    if (sol !== null && sol.length < bestLen) {
-      bestLen = sol.length;
-      // Map moves back to the original frame via the inverse rotation's
-      // face map (same power, face relabelled).
-      const fm = AXIS_FACEMAP_INV[axis];
-      best = sol.map((m) => fm[MOVE_FACE[m]] * 3 + (MOVE_POWER[m] - 1));
-    }
+    solveAxis(oriented, sc, scratch, axis);
+    if (process.env.SOLVER_DEBUG) console.error(`axis ${axis}: best=${bestTotal === Infinity ? null : bestTotal} nodes=${nodes} n1=${nodes1} n2=${nodes2} g1=${g1states} budgetHit=${budgetHit}`);
     if (budgetHit) break;
   }
-  return best;
+  return bestPath;
 }
 
 function moveName(m) {
