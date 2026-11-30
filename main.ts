@@ -496,7 +496,7 @@ function reorientCube(c, axis) {
 //    (depth-first), then the search keeps improving it until the node
 //    budget is spent.  Deterministic: fixed node budget, no clock/random.
 // ---------------------------------------------------------------------------
-const NODE_BUDGET_PER_CUBE = 15000000;
+const NODE_BUDGET_PER_CUBE = 10000000;
 let nodes = 0;
 let nodes1 = 0, nodes2 = 0, g1states = 0;
 let budgetHit = false;
