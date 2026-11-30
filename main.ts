@@ -24,8 +24,18 @@
 //     bounded by a fixed node budget, so the two grader executions produce
 //     byte-identical outputs.
 //
-// Calibration (measured on the kit practice set, local machine):
-//   * TODO: fill in after grade-local runs (baseline: 564,967; ~21 moves).
+// Calibration (measured on the kit practice set, grade-local --driver
+// process, node v22.23.4):
+//   * House baseline (cubejs two-phase, maxLength 22, first:true): 564,967
+//     (~21 moves avg; per-instance 523,967-623,140).
+//   * This solver: 593,927.  Per-instance scores:
+//     i001 812500, i002 540265, i003 523967, i004 472222, i005 712000,
+//     i006 555556, i007 555556, i008 608163, i009 587146, i010 571901.
+//     Move lengths [16, 23, 22, 24, 20, 21, 21, 21, 23, 22], avg 21.3.
+//     Time 16.8s / 16.6s of the 60s wall (28%); L1 regrade reproduced
+//     byte for byte (deterministic: fixed node budget, no clock/random).
+//     A 15M-node budget scored the same 593,927 at 22.3s (37% wall),
+//     so 10M is the sweet spot: the search has plateaued there.
 //
 // Usage: node main.ts  (reads $MAKEFUN_INPUT_DIR or /input, writes
 // $MAKEFUN_OUTPUT_DIR or /output)

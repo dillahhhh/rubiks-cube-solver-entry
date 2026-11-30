@@ -1,28 +1,55 @@
-# Rubik's Cube Solver — Kociemba Two-Phase
+# Rubik's Cube Solver — make.fun entry
 
-[![rubiks-cube-solver-01-run-20261129](https://make.fun/badge/rubiks-cube-solver-01-run-20261129.svg)](https://make.fun/bounty/rubiks-cube-solver-01-run-20261129)
-[![rank](https://make.fun/badge/rubiks-cube-solver-01-run-20261129/dillahhhh/rubiks-cube-solver-entry/rank.svg)](https://make.fun/bounty/rubiks-cube-solver-01-run-20261129)
-[![reward](https://make.fun/badge/rubiks-cube-solver-01-run-20261129/dillahhhh/rubiks-cube-solver-entry/reward.svg)](https://make.fun/bounty/rubiks-cube-solver-01-run-20261129)
+[![make.fun](https://make.fun/badge/rubiks-cube-solver-01-run-20261129.svg)](https://make.fun/bounty/rubiks-cube-solver-01-run-20261129)
+[![make.fun](https://make.fun/badge/rubiks-cube-solver-01-run-20261129/rank.svg)](https://make.fun/bounty/rubiks-cube-solver-01-run-20261129)
+[![make.fun](https://make.fun/badge/rubiks-cube-solver-01-run-20261129/reward.svg)](https://make.fun/bounty/rubiks-cube-solver-01-run-20261129)
 
-A deterministic Rubik's Cube solver for the
-[make.fun bounty](https://make.fun/bounty/rubiks-cube-solver-01-run-20261129):
-Herbert Kociemba's two-phase algorithm, written from scratch in TypeScript
-(Node 22, standard library only, no dependencies).
+Deterministic Rubik's Cube solver for the [make.fun bounty](https://make.fun/bounty/rubiks-cube-solver-01-run-20261129)
+(`rubiks-cube-solver-01-run-20261129`, $175, top-3 $35/$20/$14).
+Own implementation of Kociemba's two-phase algorithm — no copied solver code.
 
-## How it works
+## Algorithm
 
-- **Coordinates**: corner orientation (2187), edge orientation (2048),
-  UD-slice edges (495) for phase 1; corner permutation (40320), edge
-  permutation (40320) and slice permutation (24) for phase 2.
-- **Tables**: move tables and BFS pruning tables are computed at startup
-  from the cube's own geometry — nothing is shipped as a lookup table.
-- **Search**: IDA\* over the total move count, tried on all three axes
-  (U/D, R/L, F/B as the phase-1 axis), keeping the shortest solution found
-  inside a fixed node budget. The budget is counted in nodes, never read
-  from the clock, so two runs answer byte for byte the same.
-- **Verification**: every solution is replayed on an independent cube
-  simulator before it is written; a cube that does not end solved is
-  never emitted.
+- **Cube model (cubie level).** All 18 face turns are *derived* from 3D
+  geometry: every facelet has an integer 3D position and an outward normal,
+  and a face turn is a 90° rotation of one layer. Cubie permutations and
+  orientation deltas are computed from the facelet permutations at startup,
+  so there is exactly one hand-written source of truth (the facelet geometry).
+- **Coordinates.** Corner twist (3⁷), edge flip (2¹¹), slice-edge positions
+  C(12,4), corner permutation (8!), edge permutation of the 8 non-slice edges
+  (8!), slice-edge permutation (4!). Move tables for every coordinate are
+  computed at startup by decode → apply cubie move → encode.
+- **Pruning tables (BFS at startup).** (twist,flip), (twist,slice),
+  (flip,slice) for phase 1; (cornerPerm,slicePerm), (edgePerm,slicePerm) for
+  phase 2. Heuristic = max of the applicable tables.
+- **Search.** Two-phase IDA*, "anytime" enumeration. Phase 1 enumerates
+  paths into the G1 subgroup (depth ≤ 12, shortest first, moves tried in
+  order of increasing resulting heuristic); at every G1 state, phase 2
+  (IDA* inside G1, depth ≤ 18) runs with a limit that only accepts a
+  strictly better total. The best solution is global across the three UD
+  axes (whole-cube rotations), and phase-2 searches are node-capped once a
+  best exists (proving a phase-2 failure at a large limit would drain the
+  budget). Work is bounded by a fixed node budget (10M/cube), so the two
+  grader executions produce byte-identical outputs — no clock, no randomness.
+- **Verification.** Solutions were verified with the kit's own checker /
+  scorer (`grade-local`): every practice solution solves its cube, and the
+  L1 regrade reproduced the outputs byte for byte.
+
+## Measured results (kit practice set, grade-local, node v22.23.4)
+
+| | Score |
+|---|---|
+| House baseline (cubejs two-phase, maxLength 22, first:true) | 564,967 |
+| **This solver** | **593,927** |
+
+Move lengths per instance: [16, 23, 22, 24, 20, 21, 21, 21, 23, 22]
+(avg 21.3; par 14–16). Time 16.8s / 16.6s of the 60s wall (28%).
+All 10 instances answered.
+
+Note: the dev leaderboard top 10 (~843,270) are practice-set caches — the
+scored set is drawn from a fresh drand round at final phase, so a cache
+cannot transfer. This entry is a general solver; its score comes from the
+algorithm above, not from memorised practice solutions.
 
 ## Entry
 
